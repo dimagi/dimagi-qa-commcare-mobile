@@ -85,29 +85,51 @@ class HQClient:
         Cookie escape hatch: set HQ_SESSION_COOKIE to the value of the `sessionid`
         cookie from a real logged-in browser session (DevTools > Application >
         Cookies on commcarehq.org). This skips the form-login dance entirely.
+
+        The cookie is checked first and, once expired (14 days after it was
+        captured), the password login runs instead, so a stale cookie no
+        longer fails the whole run (30 Nov 2026: every CommCare group failed on
+        an expired cookie). The fallback account is HQ_WEB_USER_EMAIL /
+        HQ_WEB_USER_PASSWORD: HQ_API_USERNAME is a Google sign-in account and
+        HQ_API_PASSWORD is an API key, which only HQ's REST API accepts, not
+        the app-manager pages this client uses. The web user is not a
+        superuser, so find_dev_apk_version() needs a live cookie.
         """
         cookie = os.environ.get("HQ_SESSION_COOKIE")
-        if cookie:
-            self.session.cookies.set("sessionid", cookie, domain=_domain_of(self.base_url))
-            # UPDATE (2026-08-24), confirmed live: the username/password path
-            # below primes a real csrftoken cookie as a side effect of its
-            # own GET to /accounts/login/ before ever POSTing anything, but
-            # this cookie escape hatch skipped straight to returning with
-            # only `sessionid` set - the first POST any caller made right
-            # after (e.g. set_prompt_update_settings) got a spurious 403
-            # (missing/stale CSRF cookie), not a real permission error. A
-            # throwaway GET here closes that gap the same way the normal
-            # path already does.
-            self.session.get(self.base_url)
+        if cookie and self._try_cookie(cookie):
             return self
 
-        username = username or os.environ.get("HQ_API_USERNAME")
-        password = password or os.environ.get("HQ_API_PASSWORD")
+        username = username or os.environ.get("HQ_WEB_USER_EMAIL") or os.environ.get("HQ_API_USERNAME")
+        password = password or os.environ.get("HQ_WEB_USER_PASSWORD") or os.environ.get("HQ_API_PASSWORD")
         if not username or not password:
             raise RuntimeError(
-                "No HQ_SESSION_COOKIE and no HQ_API_USERNAME/HQ_API_PASSWORD set."
+                "No live HQ_SESSION_COOKIE and no HQ_WEB_USER_EMAIL/HQ_WEB_USER_PASSWORD set."
             )
+        return self._password_login(username, password)
 
+    def _try_cookie(self, cookie):
+        """Use the captured session cookie if HQ still accepts it."""
+        self.session.cookies.set("sessionid", cookie, domain=_domain_of(self.base_url))
+        # UPDATE (2026-08-24), confirmed live: the username/password path
+        # below primes a real csrftoken cookie as a side effect of its
+        # own GET to /accounts/login/ before ever POSTing anything, but
+        # this cookie escape hatch skipped straight to returning with
+        # only `sessionid` set - the first POST any caller made right
+        # after (e.g. set_prompt_update_settings) got a spurious 403
+        # (missing/stale CSRF cookie), not a real permission error. A
+        # throwaway GET here closes that gap the same way the normal
+        # path already does.
+        self.session.get(self.base_url)
+        # A logged-out request to a domain page redirects to the login page.
+        check = self.session.get(f"{self.base_url}/a/{self.domain}/dashboard/", allow_redirects=False)
+        if check.status_code in (301, 302) and "login" in check.headers.get("Location", ""):
+            print("HQ_SESSION_COOKIE has expired; logging in with HQ_WEB_USER_EMAIL instead. "
+                  "Renew the HQ_SESSION_COOKIE secret: dev-build lookups need its superuser account.")
+            self.session.cookies.clear()
+            return False
+        return True
+
+    def _password_login(self, username, password):
         login_url = f"{self.base_url}/accounts/login/"
         page = self.session.get(login_url)
         page.raise_for_status()
@@ -122,7 +144,7 @@ class HQClient:
             raise RuntimeError(
                 "HQ login did not redirect away from the login page - credentials, "
                 "SSO enforcement, or the two-factor wizard's field names likely need "
-                "adjustment. Consider the HQ_SESSION_COOKIE escape hatch instead."
+                "adjustment."
             )
         return self
 
