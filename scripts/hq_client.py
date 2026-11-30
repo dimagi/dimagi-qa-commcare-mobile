@@ -99,8 +99,11 @@ class HQClient:
         if cookie and self._try_cookie(cookie):
             return self
 
-        username = username or os.environ.get("HQ_WEB_USER_EMAIL") or os.environ.get("HQ_API_USERNAME")
-        password = password or os.environ.get("HQ_WEB_USER_PASSWORD") or os.environ.get("HQ_API_PASSWORD")
+        # No HQ_API_USERNAME/PASSWORD fallback: that pair can never log in to these pages
+        # (Google sign-in account + API key), so it would only replace the clear error
+        # below with a misleading "login did not redirect" one.
+        username = username or os.environ.get("HQ_WEB_USER_EMAIL")
+        password = password or os.environ.get("HQ_WEB_USER_PASSWORD")
         if not username or not password:
             raise RuntimeError(
                 "No live HQ_SESSION_COOKIE and no HQ_WEB_USER_EMAIL/HQ_WEB_USER_PASSWORD set."
@@ -120,14 +123,24 @@ class HQClient:
         # throwaway GET here closes that gap the same way the normal
         # path already does.
         self.session.get(self.base_url)
-        # A logged-out request to a domain page redirects to the login page.
+        # Only a 200 on the domain dashboard counts as a live session. A redirect (to the
+        # login page, or to an SSO / two-factor page), a 403 or a 5xx all fall back to the
+        # password login, with the status logged so an HQ outage is not mistaken for expiry.
         check = self.session.get(f"{self.base_url}/a/{self.domain}/dashboard/", allow_redirects=False)
-        if check.status_code in (301, 302) and "login" in check.headers.get("Location", ""):
-            print("HQ_SESSION_COOKIE has expired; logging in with HQ_WEB_USER_EMAIL instead. "
-                  "Renew the HQ_SESSION_COOKIE secret: dev-build lookups need its superuser account.")
-            self.session.cookies.clear()
-            return False
-        return True
+        if check.status_code == 200:
+            return True
+        where = check.headers.get("Location", "")
+        reason = (f"HQ answered {check.status_code}" + (f" -> {where}" if where else "")
+                  + " for the dashboard with HQ_SESSION_COOKIE")
+        print(f"{reason}; logging in with HQ_WEB_USER_EMAIL instead.")
+        # A GitHub Actions annotation, so a quietly green run still shows that the cookie needs
+        # renewing: the web user is not a superuser, so prompted-update scenarios lose their
+        # find_dev_apk_version() dev-build lookup until it is.
+        print(f"::warning title=HQ_SESSION_COOKIE not accepted::{reason}. Renew the HQ_SESSION_COOKIE "
+              "secret (sessionid of the superuser account on commcarehq.org): until then dev-build "
+              "lookups for the prompted-update scenarios fail.")
+        self.session.cookies.clear()
+        return False
 
     def _password_login(self, username, password):
         login_url = f"{self.base_url}/accounts/login/"
