@@ -99,13 +99,17 @@ def _gh_run_url():
     return ""
 
 
-# GitHub's raw event names aren't the friendly "TRIGGER" phrasing this org's
-# other Slack bots use (e2e-parity/dimagi-qa) - map the ones this workflow
-# actually fires (workflow_dispatch, schedule) and fall back to a generic
-# uppercased/spaced transform for anything else.
+# Friendly names for GitHub's raw event names, shown on the card's trigger line
+# ("Scheduled trigger"). Any other event becomes "<Event name> trigger".
 _EVENT_LABELS = {
-    "schedule": "SCHEDULED TRIGGER",
-    "workflow_dispatch": "MANUAL TRIGGER",
+    "schedule": "Scheduled trigger",
+    "workflow_dispatch": "Manual trigger",
+    "repository_dispatch": "HQ deploy/release trigger",
+}
+_EVENT_ICONS = {
+    "schedule": ":alarm_clock:",
+    "workflow_dispatch": ":raised_hand:",
+    "repository_dispatch": ":rocket:",  # HQ deploy / release relay
 }
 
 
@@ -207,7 +211,7 @@ def post_ai_analysis(token, channel_id):
 def build_message(counts, failed_results, report_artifact_url, run_url, missing=(), expected=0):
     workflow = os.environ.get("GITHUB_WORKFLOW", "Maestro BrowserStack QA")
     event = os.environ.get("GITHUB_EVENT_NAME", "manual")
-    event_label = _EVENT_LABELS.get(event, event.replace("_", " ").upper())
+    event_label = _EVENT_LABELS.get(event, event.replace("_", " ").capitalize() + " trigger")
     run_number = os.environ.get("GITHUB_RUN_NUMBER", "?")
     tag = (os.environ.get("RUN_TAG") or "ALL").upper()
     ref = os.environ.get("GITHUB_REF_NAME", "?")
@@ -220,48 +224,44 @@ def build_message(counts, failed_results, report_artifact_url, run_url, missing=
     apk_version = version_path.read_text(encoding="utf-8").strip() if version_path.exists() else None
     android_version = os.environ.get("ANDROID_VERSION")
     run_duration = os.environ.get("RUN_DURATION")
-    # UPDATE, per explicit formatting request (2026-08-08): "Triggered by
-    # <name> · on branch <branchname> · for apk ver <commcare tag> · with
-    # total runtime <runtime>", with every <...> value in bold (Slack
-    # mrkdwn *bold*, not backtick-code as this line used before).
-    # UPDATE (2026-08-17), per explicit follow-up request: added "on android
-    # ver <version>" right before the runtime, same bold styling, everything
-    # else unchanged.
-    branch_line = f"Triggered by *{actor}* · on branch *{ref}*"
+    # Short, emoji-led header in the style of the Connect suite's card (user request,
+    # 30 Nov 2026). Same facts as the earlier one-sentence header ("... Run #N Test
+    # Summary Charts triggered by X event" / "Triggered by A · on branch B · for apk
+    # ver C · on android ver D · with total runtime E" / "Pass rate ... Rerun: N"),
+    # one short line per group. Keep "Run #N" in the title: post_ai_analysis() finds
+    # this message by that marker.
+    trigger_icon = _EVENT_ICONS.get(event, ":zap:")
+    who_line = [f"{trigger_icon} {event_label}", f":bust_in_silhouette: *{actor}*", f":seedling: *{ref}*"]
+    build_line = []
     if apk_version:
-        branch_line += f" · for apk ver *{apk_version}*"
+        build_line.append(f":package: APK *{apk_version}*")
     if android_version:
-        branch_line += f" · on android ver *{android_version}*"
+        build_line.append(f":iphone: Android *{android_version}*")
     if run_duration:
-        branch_line += f" · with total runtime *{run_duration}*"
-    # The Sunday run (and any manual "Dev build (master)" run) tests commcare-android's
-    # master, not a release: say so up front so its failures aren't read as release
-    # regressions in the main channel (Akanksha, PR #18 review).
-    if os.environ.get("APK_SOURCE_EFFECTIVE") == "Dev build (master)":
-        branch_line = (":construction: *DEV BUILD of commcare-android master* (upcoming version, "
-                       "not a release) · " + branch_line)
+        build_line.append(f":stopwatch: *{run_duration}*")
 
     lines = [
-        f"{status_icon} :bar_chart: *[{tag}] {workflow} Run #{run_number} Test Summary Charts "
-        f"triggered by {event_label} event*",
-        branch_line,
+        f"{status_icon} :bar_chart: *[{tag}] {workflow} — Run #{run_number}* (test summary chart)",
+        # The Sunday run (and any manual "Dev build (master)" run) tests commcare-android's
+        # master, not a release: say so up front so its failures aren't read as release
+        # regressions in the main channel (Akanksha, PR #18 review).
+        *([":construction: *DEV BUILD of commcare-android master* (upcoming version, not a release)"]
+          if os.environ.get("APK_SOURCE_EFFECTIVE") == "Dev build (master)" else []),
+        " · ".join(who_line),
+        *([" · ".join(build_line)] if build_line else []),
         *([f":warning: *INCOMPLETE RUN* - only {expected - len(missing)} of {expected} test groups "
            f"reported results (missing: {', '.join(missing)}). The numbers below cover only the groups "
            f"that reported - do not read them as the whole suite."] if missing else []),
         "",
-        (f"*Pass rate:* {counts['pass_rate']:.1f}% ({counts['passed'] + counts['rerun']}/{counts['total']})   "
-         f"*Total:* {counts['total']}   *Passed:* {counts['passed']}   *Failed:* {counts['failed']}   "
-         f"*Skipped:* {counts['skipped']}   *Rerun:* {counts['rerun']}"),
-        # UPDATE (2026-08-21), per direct user question on why Pass rate's
-        # own numerator (104) didn't match the *Passed* count shown right
-        # next to it (101): *Passed* only counts tests that passed on their
-        # first attempt; *Rerun* counts tests that failed once but passed on
-        # a --retry-failed retry (report_generator.py's own "rerun" status -
-        # a real pass, just flagged as flaky rather than folded silently
-        # into *Passed*). Pass rate's numerator is therefore Passed+Rerun,
-        # not Passed alone - spelling that out here since the two numbers
-        # sitting side by side without it reads as a bug/mismatch.
-        "_(Pass rate counts Rerun as a pass: Total Pass = Passed + Rerun)_",
+        f":dart: *Pass rate {counts['pass_rate']:.1f}%*  ·  :1234: Total *{counts['total']}*",
+        # Skipped uses the Connect card's orange ⏭ (as a shortcode, like the others); Rerun uses
+        # 🔃 because Slack draws 🔁 as the same orange box.
+        (f":white_check_mark: Passed *{counts['passed']}*  |  :x: Failed *{counts['failed']}*  |  "
+         f":black_right_pointing_double_triangle_with_vertical_bar: Skipped *{counts['skipped']}*  |  :arrows_clockwise: Rerun *{counts['rerun']}*"),
+        # *Passed* counts first-attempt passes only and *Rerun* tests that passed on the retry;
+        # the rate counts both, over a Total that includes skipped tests
+        # (report_generator.py: pass_rate). Say so, since Passed alone won't add up to it.
+        "_(Pass rate = (Passed + Rerun) ÷ Total; Skipped counts as not passed)_",
     ]
 
     if failed_results:
