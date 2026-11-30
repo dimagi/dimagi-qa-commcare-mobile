@@ -234,6 +234,12 @@ def build_message(counts, failed_results, report_artifact_url, run_url, missing=
         branch_line += f" · on android ver *{android_version}*"
     if run_duration:
         branch_line += f" · with total runtime *{run_duration}*"
+    # The Sunday run (and any manual "Dev build (master)" run) tests commcare-android's
+    # master, not a release: say so up front so its failures aren't read as release
+    # regressions in the main channel (Akanksha, PR #18 review).
+    if os.environ.get("APK_SOURCE_EFFECTIVE") == "Dev build (master)":
+        branch_line = (":construction: *DEV BUILD of commcare-android master* (upcoming version, "
+                       "not a release) · " + branch_line)
 
     lines = [
         f"{status_icon} :bar_chart: *[{tag}] {workflow} Run #{run_number} Test Summary Charts "

@@ -146,6 +146,27 @@ def replacement_build(gh, head, run_id):
     return None
 
 
+def rerun_failed_jobs(gh, run_id):
+    """Re-run a failed build's failed jobs, and wait until GitHub shows it running again.
+
+    Master's unit tests flake (26 Nov: three Connect view tests failed on d41d534f, which
+    built cleanly that morning), and a failed Build job uploads no APK. With test builds
+    kept only 3 days there is often no older build to fall back to, so one re-run is
+    worth the extra half hour."""
+    try:
+        gh.post(f"actions/runs/{run_id}/rerun-failed-jobs", {})
+    except (DevBuildError, requests.HTTPError) as error:
+        # Several waiters (matrix legs, the other QA repo) can reach this for the same
+        # run; GitHub refuses every request after the first. Not fatal: if the run is
+        # running again, someone else re-ran it, so keep waiting on it.
+        print(f"Re-run of run {run_id} was refused ({error}); checking whether it is already re-running")
+    for _ in range(12):
+        if gh.get(f"actions/runs/{run_id}")["status"] != "completed":
+            return True
+        gh.sleep(10)
+    return False
+
+
 def find_build(gh, artifact_name, can_dispatch=True, wait_minutes=DEFAULT_WAIT_MINUTES):
     """(run, current) for master's dev build; current is False on a fallback."""
     head = master_head(gh)
@@ -157,15 +178,28 @@ def find_build(gh, artifact_name, can_dispatch=True, wait_minutes=DEFAULT_WAIT_M
         if live_artifact(gh, run["id"], artifact_name):
             print(f"Using run {run['id']}, already built from {head[:10]}")
             return run, True
+    rerun = set()
     running = next((run for run in at_head if run["status"] != "completed"), None)
+    # A build of this commit that failed on its first attempt gets the same single re-run
+    # as one this process dispatched (master's unit tests flake; see rerun_failed_jobs).
+    failed_once = next((run for run in at_head
+                        if run.get("conclusion") == "failure" and run.get("run_attempt", 1) == 1), None)
     if running:
         print(f"Run {running['id']} is already building {head[:10]}; waiting for it")
         run_id = running["id"]
-    elif at_head:
+    elif can_dispatch and failed_once and rerun_failed_jobs(gh, failed_once["id"]):
+        print(f"Run {failed_once['id']} failed building {head[:10]}; re-running its failed jobs once")
+        rerun.add(failed_once["id"])
+        run_id = failed_once["id"]
+    elif at_head and not (can_dispatch and any(run.get("conclusion") == "success" for run in at_head)):
         run_id = None
         print(f"The build of {head[:10]} (run {at_head[0]['id']}) finished without {artifact_name}; "
               "not dispatching again")
     elif can_dispatch:
+        # Either nothing has built this commit yet, or a build succeeded but its artifact
+        # is gone: GitHub drops expired artifacts from the list (kept 3 days), and a
+        # successful build always uploads it. Re-trigger rather than rely on retention
+        # (Shubham, CI-1069). A failed build is not retried here, so this cannot loop.
         run_id = dispatch(gh)
         print(f"Dispatched run {run_id} to build {head[:10]}")
     else:
@@ -181,6 +215,11 @@ def find_build(gh, artifact_name, can_dispatch=True, wait_minutes=DEFAULT_WAIT_M
         if wait_for_artifact(gh, run_id, artifact_name, wait_minutes):
             return gh.get(f"actions/runs/{run_id}"), True
         print(f"Run {run_id} finished without {artifact_name}")
+        if gh.get(f"actions/runs/{run_id}").get("conclusion") == "failure" and run_id not in rerun:
+            rerun.add(run_id)
+            print(f"Run {run_id} failed; re-running its failed jobs once")
+            if rerun_failed_jobs(gh, run_id):
+                continue
         run_id = replacement_build(gh, head, run_id)
 
     for run in builds:
