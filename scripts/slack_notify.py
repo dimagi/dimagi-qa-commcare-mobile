@@ -99,13 +99,12 @@ def _gh_run_url():
     return ""
 
 
-# GitHub's raw event names aren't the friendly "TRIGGER" phrasing this org's
-# other Slack bots use (e2e-parity/dimagi-qa) - map the ones this workflow
-# actually fires (workflow_dispatch, schedule) and fall back to a generic
-# uppercased/spaced transform for anything else.
+# Friendly names for GitHub's raw event names, shown on the card's trigger line
+# ("Scheduled trigger"). Any other event becomes "<Event name> trigger".
 _EVENT_LABELS = {
-    "schedule": "SCHEDULED TRIGGER",
-    "workflow_dispatch": "MANUAL TRIGGER",
+    "schedule": "Scheduled trigger",
+    "workflow_dispatch": "Manual trigger",
+    "repository_dispatch": "HQ deploy/release trigger",
 }
 _EVENT_ICONS = {
     "schedule": ":alarm_clock:",
@@ -212,7 +211,7 @@ def post_ai_analysis(token, channel_id):
 def build_message(counts, failed_results, report_artifact_url, run_url, missing=(), expected=0):
     workflow = os.environ.get("GITHUB_WORKFLOW", "Maestro BrowserStack QA")
     event = os.environ.get("GITHUB_EVENT_NAME", "manual")
-    event_label = _EVENT_LABELS.get(event, event.replace("_", " ").upper())
+    event_label = _EVENT_LABELS.get(event, event.replace("_", " ").capitalize() + " trigger")
     run_number = os.environ.get("GITHUB_RUN_NUMBER", "?")
     tag = (os.environ.get("RUN_TAG") or "ALL").upper()
     ref = os.environ.get("GITHUB_REF_NAME", "?")
@@ -232,7 +231,7 @@ def build_message(counts, failed_results, report_artifact_url, run_url, missing=
     # one short line per group. Keep "Run #N" in the title: post_ai_analysis() finds
     # this message by that marker.
     trigger_icon = _EVENT_ICONS.get(event, ":zap:")
-    who_line = [f"{trigger_icon} {event_label.title()}", f":bust_in_silhouette: *{actor}*", f":seedling: *{ref}*"]
+    who_line = [f"{trigger_icon} {event_label}", f":bust_in_silhouette: *{actor}*", f":seedling: *{ref}*"]
     build_line = []
     if apk_version:
         build_line.append(f":package: APK *{apk_version}*")
@@ -256,9 +255,9 @@ def build_message(counts, failed_results, report_artifact_url, run_url, missing=
         "",
         (f":dart: *Pass rate {counts['pass_rate']:.1f}%* ({counts['passed'] + counts['rerun']}/{counts['total']})"
          f"  ·  :1234: Total *{counts['total']}*"),
-        # Skipped uses the Connect card's orange ⏭ so it stands apart from Rerun's blue icon.
+        # Skipped uses the Connect card's orange ⏭ (as a shortcode, like the others) so it stands apart from Rerun's blue icon.
         (f":white_check_mark: Passed *{counts['passed']}*  |  :x: Failed *{counts['failed']}*  |  "
-         f"⏭ Skipped *{counts['skipped']}*  |  :repeat: Rerun *{counts['rerun']}*"),
+         f":black_right_pointing_double_triangle_with_vertical_bar: Skipped *{counts['skipped']}*  |  :repeat: Rerun *{counts['rerun']}*"),
         # *Passed* counts first-attempt passes only; *Rerun* counts tests that failed
         # once and passed on the retry. Pass rate counts both, so say so next to them.
         "_(Pass rate counts Rerun as a pass: Total Pass = Passed + Rerun)_",
