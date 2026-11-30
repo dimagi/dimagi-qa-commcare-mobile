@@ -256,11 +256,9 @@ def build_message(counts, failed_results, report_artifact_url, run_url, missing=
         "",
         (f":dart: *Pass rate {counts['pass_rate']:.1f}%* ({counts['passed'] + counts['rerun']}/{counts['total']})"
          f"  ·  :1234: Total *{counts['total']}*"),
-        # One coloured dot per status, matching the chart's colours
-        # (report_generator.STATUS_COLORS: green, red, purple); Skipped uses the Connect card's
-        # orange ⏭ so the two suites' cards match.
-        (f":large_green_circle: Passed *{counts['passed']}*  |  :red_circle: Failed *{counts['failed']}*  |  "
-         f"⏭ Skipped *{counts['skipped']}*  |  :large_purple_circle: Rerun *{counts['rerun']}*"),
+        # Skipped uses the Connect card's orange ⏭ so it stands apart from Rerun's blue icon.
+        (f":white_check_mark: Passed *{counts['passed']}*  |  :x: Failed *{counts['failed']}*  |  "
+         f"⏭ Skipped *{counts['skipped']}*  |  :repeat: Rerun *{counts['rerun']}*"),
         # *Passed* counts first-attempt passes only; *Rerun* counts tests that failed
         # once and passed on the retry. Pass rate counts both, so say so next to them.
         "_(Pass rate counts Rerun as a pass: Total Pass = Passed + Rerun)_",
