@@ -107,6 +107,11 @@ _EVENT_LABELS = {
     "schedule": "SCHEDULED TRIGGER",
     "workflow_dispatch": "MANUAL TRIGGER",
 }
+_EVENT_ICONS = {
+    "schedule": ":alarm_clock:",
+    "workflow_dispatch": ":raised_hand:",
+    "repository_dispatch": ":rocket:",  # HQ deploy / release relay
+}
 
 
 def render_failed_tests_txt(failed_results, out_path):
@@ -220,47 +225,41 @@ def build_message(counts, failed_results, report_artifact_url, run_url, missing=
     apk_version = version_path.read_text(encoding="utf-8").strip() if version_path.exists() else None
     android_version = os.environ.get("ANDROID_VERSION")
     run_duration = os.environ.get("RUN_DURATION")
-    # UPDATE, per explicit formatting request (2026-08-08): "Triggered by
-    # <name> · on branch <branchname> · for apk ver <commcare tag> · with
-    # total runtime <runtime>", with every <...> value in bold (Slack
-    # mrkdwn *bold*, not backtick-code as this line used before).
-    # UPDATE (2026-08-17), per explicit follow-up request: added "on android
-    # ver <version>" right before the runtime, same bold styling, everything
-    # else unchanged.
-    branch_line = f"Triggered by *{actor}* · on branch *{ref}*"
+    # Short, emoji-led header in the style of the Connect suite's card (user request,
+    # 30 Nov 2026). Same facts as the earlier one-sentence header ("... Run #N Test
+    # Summary Charts triggered by X event" / "Triggered by A · on branch B · for apk
+    # ver C · on android ver D · with total runtime E" / "Pass rate ... Rerun: N"),
+    # one short line per group. Keep "Run #N" in the title: post_ai_analysis() finds
+    # this message by that marker.
+    trigger_icon = _EVENT_ICONS.get(event, ":zap:")
+    who_line = [f"{trigger_icon} {event_label.title()}", f":bust_in_silhouette: *{actor}*", f":seedling: *{ref}*"]
+    build_line = []
     if apk_version:
-        branch_line += f" · for apk ver *{apk_version}*"
+        build_line.append(f":package: APK *{apk_version}*")
     if android_version:
-        branch_line += f" · on android ver *{android_version}*"
+        build_line.append(f":iphone: Android *{android_version}*")
     if run_duration:
-        branch_line += f" · with total runtime *{run_duration}*"
-    # The Sunday run (and any manual "Dev build (master)" run) tests commcare-android's
-    # master, not a release: say so up front so its failures aren't read as release
-    # regressions in the main channel (Akanksha, PR #18 review).
-    if os.environ.get("APK_SOURCE_EFFECTIVE") == "Dev build (master)":
-        branch_line = (":construction: *DEV BUILD of commcare-android master* (upcoming version, "
-                       "not a release) · " + branch_line)
+        build_line.append(f":stopwatch: *{run_duration}*")
 
     lines = [
-        f"{status_icon} :bar_chart: *[{tag}] {workflow} Run #{run_number} Test Summary Charts "
-        f"triggered by {event_label} event*",
-        branch_line,
+        f"{status_icon} :bar_chart: *[{tag}] {workflow} — Run #{run_number}* (test summary chart)",
+        # The Sunday run (and any manual "Dev build (master)" run) tests commcare-android's
+        # master, not a release: say so up front so its failures aren't read as release
+        # regressions in the main channel (Akanksha, PR #18 review).
+        *([":construction: *DEV BUILD of commcare-android master* (upcoming version, not a release)"]
+          if os.environ.get("APK_SOURCE_EFFECTIVE") == "Dev build (master)" else []),
+        " · ".join(who_line),
+        *([" · ".join(build_line)] if build_line else []),
         *([f":warning: *INCOMPLETE RUN* - only {expected - len(missing)} of {expected} test groups "
            f"reported results (missing: {', '.join(missing)}). The numbers below cover only the groups "
            f"that reported - do not read them as the whole suite."] if missing else []),
         "",
-        (f"*Pass rate:* {counts['pass_rate']:.1f}% ({counts['passed'] + counts['rerun']}/{counts['total']})   "
-         f"*Total:* {counts['total']}   *Passed:* {counts['passed']}   *Failed:* {counts['failed']}   "
-         f"*Skipped:* {counts['skipped']}   *Rerun:* {counts['rerun']}"),
-        # UPDATE (2026-08-21), per direct user question on why Pass rate's
-        # own numerator (104) didn't match the *Passed* count shown right
-        # next to it (101): *Passed* only counts tests that passed on their
-        # first attempt; *Rerun* counts tests that failed once but passed on
-        # a --retry-failed retry (report_generator.py's own "rerun" status -
-        # a real pass, just flagged as flaky rather than folded silently
-        # into *Passed*). Pass rate's numerator is therefore Passed+Rerun,
-        # not Passed alone - spelling that out here since the two numbers
-        # sitting side by side without it reads as a bug/mismatch.
+        (f":dart: *Pass rate {counts['pass_rate']:.1f}%* ({counts['passed'] + counts['rerun']}/{counts['total']})"
+         f"  ·  :1234: Total *{counts['total']}*"),
+        (f":white_check_mark: Passed *{counts['passed']}*  |  :x: Failed *{counts['failed']}*  |  "
+         f":fast_forward: Skipped *{counts['skipped']}*  |  :repeat: Rerun *{counts['rerun']}*"),
+        # *Passed* counts first-attempt passes only; *Rerun* counts tests that failed
+        # once and passed on the retry. Pass rate counts both, so say so next to them.
         "_(Pass rate counts Rerun as a pass: Total Pass = Passed + Rerun)_",
     ]
 
