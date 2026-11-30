@@ -46,6 +46,8 @@ def test_the_card_keeps_every_fact_and_the_run_marker(card):
 def test_icons_are_slack_shortcodes(card):
     text = card()
     assert ":black_right_pointing_double_triangle_with_vertical_bar: Skipped" in text
+    # Slack draws :repeat: as the same orange box as Skipped's icon, so Rerun must not use it.
+    assert ":arrows_clockwise: Rerun" in text and ":repeat:" not in text
     assert "⏭" not in text
 
 

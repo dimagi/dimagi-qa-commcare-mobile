@@ -255,9 +255,10 @@ def build_message(counts, failed_results, report_artifact_url, run_url, missing=
         "",
         (f":dart: *Pass rate {counts['pass_rate']:.1f}%* ({counts['passed'] + counts['rerun']}/{counts['total']})"
          f"  ·  :1234: Total *{counts['total']}*"),
-        # Skipped uses the Connect card's orange ⏭ (as a shortcode, like the others) so it stands apart from Rerun's blue icon.
+        # Skipped uses the Connect card's orange ⏭ (as a shortcode, like the others); Rerun uses
+        # 🔃 because Slack draws 🔁 as the same orange box.
         (f":white_check_mark: Passed *{counts['passed']}*  |  :x: Failed *{counts['failed']}*  |  "
-         f":black_right_pointing_double_triangle_with_vertical_bar: Skipped *{counts['skipped']}*  |  :repeat: Rerun *{counts['rerun']}*"),
+         f":black_right_pointing_double_triangle_with_vertical_bar: Skipped *{counts['skipped']}*  |  :arrows_clockwise: Rerun *{counts['rerun']}*"),
         # *Passed* counts first-attempt passes only; *Rerun* counts tests that failed
         # once and passed on the retry. Pass rate counts both, so say so next to them.
         "_(Pass rate counts Rerun as a pass: Total Pass = Passed + Rerun)_",
