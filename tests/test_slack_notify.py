@@ -36,11 +36,15 @@ def test_the_card_keeps_every_fact_and_the_run_marker(card):
     # post_ai_analysis() finds the posted card by this marker to thread the AI analysis under it.
     assert "Run #259" in text.splitlines()[0]
     for fact in ["[ALL]", "Maestro BrowserStack QA", "Scheduled trigger", "*kbo001*", "*main*",
-                 "APK *2.65.0*", "Android *16.0*", "*34m*", "Pass rate 97.2%", "(35/36)", "Total *36*",
+                 "APK *2.65.0*", "Android *16.0*", "*34m*", "Pass rate 97.2%", "Total *36*",
                  "Passed *34*", "Failed *1*", "Skipped *0*", "Rerun *1*",
-                 "Total Pass = Passed + Rerun", "Failed Tests* (1)",
+                 "Pass rate = (Passed + Rerun) ÷ Total; Skipped counts as not passed", "Failed Tests* (1)",
                  "<https://report|", "<https://run|"]:
         assert fact in text, fact
+
+
+def test_the_total_is_shown_once(card):
+    assert card().count("36") == 1
 
 
 def test_icons_are_slack_shortcodes(card):
