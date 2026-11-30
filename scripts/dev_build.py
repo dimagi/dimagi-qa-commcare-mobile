@@ -153,7 +153,13 @@ def rerun_failed_jobs(gh, run_id):
     built cleanly that morning), and a failed Build job uploads no APK. With test builds
     kept only 3 days there is often no older build to fall back to, so one re-run is
     worth the extra half hour."""
-    gh.post(f"actions/runs/{run_id}/rerun-failed-jobs", {})
+    try:
+        gh.post(f"actions/runs/{run_id}/rerun-failed-jobs", {})
+    except (DevBuildError, requests.HTTPError) as error:
+        # Several waiters (matrix legs, the other QA repo) can reach this for the same
+        # run; GitHub refuses every request after the first. Not fatal: if the run is
+        # running again, someone else re-ran it, so keep waiting on it.
+        print(f"Re-run of run {run_id} was refused ({error}); checking whether it is already re-running")
     for _ in range(12):
         if gh.get(f"actions/runs/{run_id}")["status"] != "completed":
             return True
@@ -172,10 +178,19 @@ def find_build(gh, artifact_name, can_dispatch=True, wait_minutes=DEFAULT_WAIT_M
         if live_artifact(gh, run["id"], artifact_name):
             print(f"Using run {run['id']}, already built from {head[:10]}")
             return run, True
+    rerun = set()
     running = next((run for run in at_head if run["status"] != "completed"), None)
+    # A build of this commit that failed on its first attempt gets the same single re-run
+    # as one this process dispatched (master's unit tests flake; see rerun_failed_jobs).
+    failed_once = next((run for run in at_head
+                        if run.get("conclusion") == "failure" and run.get("run_attempt", 1) == 1), None)
     if running:
         print(f"Run {running['id']} is already building {head[:10]}; waiting for it")
         run_id = running["id"]
+    elif can_dispatch and failed_once and rerun_failed_jobs(gh, failed_once["id"]):
+        print(f"Run {failed_once['id']} failed building {head[:10]}; re-running its failed jobs once")
+        rerun.add(failed_once["id"])
+        run_id = failed_once["id"]
     elif at_head and not (can_dispatch and any(run.get("conclusion") == "success" for run in at_head)):
         run_id = None
         print(f"The build of {head[:10]} (run {at_head[0]['id']}) finished without {artifact_name}; "
@@ -194,7 +209,6 @@ def find_build(gh, artifact_name, can_dispatch=True, wait_minutes=DEFAULT_WAIT_M
     # Two runs can dispatch at once (the matrix legs, or the Connect suite); the
     # workflow's concurrency group then cancels the first build in favour of the
     # second. A waiter whose build was cancelled moves on to the replacement.
-    rerun = set()
     for _ in range(3):
         if not run_id:
             break

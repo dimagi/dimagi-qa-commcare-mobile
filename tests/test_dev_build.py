@@ -192,6 +192,47 @@ def test_an_expired_build_is_not_rebuilt_when_dispatching_is_off():
     assert gh.dispatched == 0
 
 
+def test_a_refused_rerun_keeps_waiting_when_another_waiter_already_reran_it():
+    def add_run(gh):
+        gh.runs.insert(0, _run(9, status="queued"))
+
+    class OtherWaiterWins(FakeGitHub):
+        def post(self, path, payload):
+            if path.endswith("/rerun-failed-jobs"):
+                # Another leg's request landed first: the run is running again, and
+                # GitHub refuses ours.
+                self.runs[0].update(status="in_progress", conclusion=None)
+                self.pending = {9}
+                self.reruns.append(9)
+                raise DevBuildError("Not allowed to dispatch (HTTP 403)")
+            super().post(path, payload)
+
+        def sleep(self, _seconds):
+            run = next(r for r in self.runs if r["id"] == 9)
+            if not self.reruns and run["status"] != "completed":
+                run.update(status="completed", conclusion="failure")
+                return
+            super().sleep(_seconds)
+
+    gh = OtherWaiterWins([], on_dispatch=add_run)
+    run, current = find_build(gh, ARTIFACT)
+    assert (run["id"], current) == (9, True)
+
+
+def test_a_head_build_that_failed_once_is_rerun_instead_of_falling_back():
+    failed = _run(8)
+    failed.update(conclusion="failure", run_attempt=1)
+
+    def back_to_running(gh):
+        failed.update(status="in_progress", conclusion=None)
+        gh.pending = {8}
+
+    gh = FakeGitHub([failed])
+    gh.on_rerun = back_to_running
+    run, current = find_build(gh, ARTIFACT)
+    assert (run["id"], current, gh.reruns, gh.dispatched) == (8, True, [8], 0)
+
+
 def test_gives_up_when_the_build_never_uploads(monkeypatch):
     clock = iter(range(0, 10**6, 3600))
     monkeypatch.setattr(dev_build.time, "monotonic", lambda: next(clock))
