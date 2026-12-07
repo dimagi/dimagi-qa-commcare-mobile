@@ -562,8 +562,32 @@ jobs:
       # 'group-a' for the normal All/nightly dispatch, or (for a scoped
       # single-tag ad-hoc dispatch) matrix.tags containing the flows' own
       # updates_2_49_apk_prompt tag.
-      - name: Run Maestro suite (Updates tab - CommCare APK update prompt, 1/2 optional)
+      # The two APK update-prompt steps below need a CommCare version NEWER than the
+      # one installed to prompt toward: their HQ setup points the prompt at HQ's
+      # "(dev)" build (setup_02_commcare_version_plus_one.json, AUTO_DEV_BUILD). A
+      # release run installs the latest release, so the dev build is newer and the
+      # prompt appears. A dev-build run already installs that dev version, so there
+      # is nothing newer and no prompt can ever show - the first Sunday dev-build
+      # run (6 Dec 2026) failed on exactly these two steps while every other flow
+      # passed. Skip them, visibly, whenever the APK under test is a dev build.
+      - name: Check the APK update-prompt tests apply to this APK
+        id: apk_prompt_gate
         if: ${{ !cancelled() && (matrix.name == 'group-a' || (matrix.name != 'group-a' && matrix.name != 'group-b' && matrix.name != 'group-c' && contains(matrix.tags, 'updates_2_49'))) }}
+        env:
+          APK_SOURCE: ${{ env.APK_SOURCE_EFFECTIVE }}
+          RUN_INPUT: ${{ github.event.inputs.commcare_android_run }}
+        run: |
+          if [ -n "$RUN_INPUT" ] || [ "$APK_SOURCE" = "Dev build (master)" ] || [ "$APK_SOURCE" = "Internal latest APK" ]; then
+            MSG="Skipped the 2 CommCare APK update-prompt tests (optional, forced): this run tests a dev build, and they need a newer version than the installed one to prompt toward."
+            echo "::notice title=APK update-prompt tests skipped::$MSG"
+            echo "- $MSG" >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run Maestro suite (Updates tab - CommCare APK update prompt, 1/2 optional)
+        if: ${{ !cancelled() && steps.apk_prompt_gate.outputs.skip == 'false' && (matrix.name == 'group-a' || (matrix.name != 'group-a' && matrix.name != 'group-b' && matrix.name != 'group-c' && contains(matrix.tags, 'updates_2_49'))) }}
         env:
           BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
           BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
@@ -602,7 +626,7 @@ jobs:
           python scripts/run_suite.py "${ARGS[@]}"
 
       - name: Run Maestro suite (Updates tab - CommCare APK update prompt, 2/2 forced)
-        if: ${{ !cancelled() && (matrix.name == 'group-a' || (matrix.name != 'group-a' && matrix.name != 'group-b' && matrix.name != 'group-c' && contains(matrix.tags, 'updates_2_49'))) }}
+        if: ${{ !cancelled() && steps.apk_prompt_gate.outputs.skip == 'false' && (matrix.name == 'group-a' || (matrix.name != 'group-a' && matrix.name != 'group-b' && matrix.name != 'group-c' && contains(matrix.tags, 'updates_2_49'))) }}
         env:
           BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
           BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
