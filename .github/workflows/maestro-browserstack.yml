@@ -1506,6 +1506,8 @@ jobs:
       # one-time bridge from the old core caches (keys were
       # "report-history-<run_id>", run ids start with 4); it can be removed once
       # a report-history-core- cache exists.
+      # TODO: once a report-history-core- cache has been saved, remove the
+      # "report-history-4" restore key and the "Drop non-core entries" step below.
       - name: Restore report history
         id: restore_history
         uses: actions/cache/restore@v4
