@@ -1499,12 +1499,39 @@ jobs:
       # Same restore/save pattern as before, just moved here - this is now
       # the only job that reads or writes the real trend history, from the
       # single combined result set every matrix job's artifact feeds into.
+      # Prefix is "report-history-core-": the old "report-history-" prefix also
+      # matched the non-core workflow's "report-history-non-core-" caches, so on
+      # 6 Dec 2026 this run restored the non-core history and the core trend
+      # carried 6 non-core runs (45 tests each). The second restore key is the
+      # one-time bridge from the old core caches (keys were
+      # "report-history-<run_id>", run ids start with 4); it can be removed once
+      # a report-history-core- cache exists.
+      # TODO: once a report-history-core- cache has been saved, remove the
+      # "report-history-4" restore key and the "Drop non-core entries" step below.
       - name: Restore report history
+        id: restore_history
         uses: actions/cache/restore@v4
         with:
           path: reports/history.json
-          key: report-history-${{ github.run_id }}
-          restore-keys: report-history-
+          key: report-history-core-${{ github.run_id }}
+          restore-keys: |
+            report-history-core-
+            report-history-4
+
+      # Only when the history came from an old-prefix cache: drop the
+      # non-core entries it picked up (everything before the 6 Dec 2026 core run).
+      - name: Drop non-core entries from old-prefix history
+        if: ${{ steps.restore_history.outputs.cache-matched-key != '' && !startsWith(steps.restore_history.outputs.cache-matched-key, 'report-history-core-') }}
+        run: |
+          python - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("reports/history.json")
+          if p.exists():
+              h = json.loads(p.read_text(encoding="utf-8"))
+              kept = [e for e in h if e.get("timestamp", "") >= "2026-12-06"]
+              p.write_text(json.dumps(kept, indent=2), encoding="utf-8")
+              print(f"Kept {len(kept)} of {len(h)} history entries")
+          PY
 
       - name: Download all matrix job artifacts
         uses: actions/download-artifact@v4
@@ -1548,7 +1575,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: reports/history.json
-          key: report-history-${{ github.run_id }}
+          key: report-history-core-${{ github.run_id }}
 
       - name: Upload merged HTML report
         if: always()
