@@ -38,7 +38,8 @@ jobs:
           HQ_SESSION_COOKIE: ${{ secrets.HQ_SESSION_COOKIE }}
           HQ_DOMAIN: qateam
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          # Scheduled runs go to the main QA channel; manual runs to the branch-test channel.
-          SLACK_CHANNEL_ID: ${{ github.event_name == 'schedule' && secrets.SLACK_CHANNEL_ID || secrets.SLACK_CHANNEL_ID_BRANCH_TEST }}
+          # Scheduled runs go to #gtd-qa (private channel: the Slack bot must be invited to it);
+          # manual runs go to the branch-test channel. A channel ID is not a secret.
+          SLACK_CHANNEL_ID: ${{ github.event_name == 'schedule' && 'C03VATUHSM8' || secrets.SLACK_CHANNEL_ID_BRANCH_TEST }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '0' }}
         run: python scripts/check_hq_session_cookie.py
