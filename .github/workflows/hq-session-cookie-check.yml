@@ -1,0 +1,44 @@
+name: HQ Session Cookie Check
+
+# Daily early warning for the HQ_SESSION_COOKIE secret (expires ~14 days after it is set).
+# Posts to Slack when the secret is getting old or HQ no longer accepts it. Alerts only:
+# it never reads out or changes a secret. Renewal steps: docs/hq_session_cookie_renewal.md
+#
+# Setup (one time): add a repository secret SECRET_AGE_TOKEN - a fine-grained token limited to
+# this repository with the single permission "Secrets: Read". Without it the age check is
+# skipped (the live probe still runs and the log says so).
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print the result instead of posting to Slack
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Check the cookie
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          SECRET_AGE_TOKEN: ${{ secrets.SECRET_AGE_TOKEN }}
+          HQ_SESSION_COOKIE: ${{ secrets.HQ_SESSION_COOKIE }}
+          HQ_DOMAIN: qateam
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          # Scheduled runs go to the main QA channel; manual runs to the branch-test channel.
+          SLACK_CHANNEL_ID: ${{ github.event_name == 'schedule' && secrets.SLACK_CHANNEL_ID || secrets.SLACK_CHANNEL_ID_BRANCH_TEST }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '0' }}
+        run: python scripts/check_hq_session_cookie.py
