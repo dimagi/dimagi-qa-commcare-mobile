@@ -91,6 +91,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import appium_helpers as h
 from appium.webdriver.common.appiumby import AppiumBy
 from appium_scenarios import APP_ID, ScenarioFailure, _run_steps, _relaunch_app, _login
+from appium_offline_ccz_scenarios import pick_file_from_saf_downloads
 
 TARGET_ENTRY = "commcare/image/data/five.png"
 TARGET_FILENAME = "five.png"
@@ -190,7 +191,11 @@ def _complete_multimedia_install(driver):
     # for a .ccz pushed to the same /sdcard/Download/) - reused here
     # instead of depending on the flaky auto-discovery shortcut.
     h.tap_by_id(driver, f"{APP_ID}:id/screen_multimedia_inflater_filefetch", timeout=15)
-    h.tap_by_text(driver, "(?i).*commcare_mm2_repair.*", regex=True, timeout=15)
+    # UPDATE (2026-12-22): the picker's landing view (Recent) stopped
+    # listing the pushed zip on BrowserStack's Galaxy S26 (scheduled run
+    # 50937982371) - falls back to roots drawer -> Downloads, see
+    # pick_file_from_saf_downloads.
+    pick_file_from_saf_downloads(driver, os.path.basename(REPAIR_ZIP_DEVICE_PATH))
     # UPDATE (2026-09-15), confirmed live (real failure screenshot +
     # hierarchy dump, BrowserStack session 8b29c5b124a4a569d145b9660f06f44bfe22e23b):
     # on this device/Android version, the SAF picker resolves the tapped

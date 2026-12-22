@@ -37,6 +37,7 @@ imported directly from there rather than duplicated).
 """
 import sys
 import os
+import re
 import time
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -96,15 +97,45 @@ def _assert_forced_select_ccz_screen(driver):
     h.tap_by_text(driver, "(?i).*select ccz.*", regex=True)
 
 
+def _open_downloads_in_picker(driver):
+    """Once the SAF picker is already open: opens the roots drawer ("Show
+    roots") and taps its "Downloads" shortcut, retrying the navigation if
+    DocumentsUI renders its transient "Can't load content at the moment"
+    error (see _pick_ccz_from_custom_folder_picker's notes)."""
+    for attempt in range(3):
+        h.tap_by_text(driver, "Show roots", timeout=20)
+        h.tap_by_text(driver, "Downloads", timeout=20)
+        if not h.is_text_visible(driver, "Can.t load content at the moment", regex=True):
+            break
+        h.checkpoint(driver, f"downloads_content_provider_error_attempt_{attempt}")
+
+
+def pick_file_from_saf_downloads(driver, filename, direct_timeout=5):
+    """Once the SAF picker is already open: picks `filename` (a file pushed
+    to /sdcard/Download/). Tries a direct tap in whatever view the picker
+    landed on first, then falls back to the roots drawer -> Downloads.
+
+    UPDATE (2026-12-22), confirmed live in scheduled run 50937982371
+    (Galaxy S26, same repo commit and APK that passed the day before): the
+    picker's landing view is "Recent" (MediaStore-backed), NOT Downloads,
+    and the freshly-pushed file did not appear there - offline_08,
+    offline_reinstall_update, reinstall_05_06 and mm1/mm2 all timed out
+    tapping it, while offline_06 (drawer -> Downloads) passed in the same
+    run. Relying on Recent indexing the pushed file is not dependable, so
+    the drawer navigation is the fallback for every Downloads pick."""
+    escaped = re.escape(filename)
+    if h.tap_by_text(driver, f"(?i).*{escaped}.*", regex=True, timeout=direct_timeout, optional=True):
+        return
+    h.checkpoint(driver, f"saf_picker_landing_view_without_{filename}")
+    _open_downloads_in_picker(driver)
+    h.tap_by_exact_text_coords(driver, filename, timeout=20)
+
+
 def _pick_ccz_from_downloads_picker(driver):
-    """Once the SAF picker is already open: the picker's default view is
-    Downloads, so a pushed file there is directly visible with no folder
-    navigation - shared by every scenario whose file lands in Downloads.
-    Confirmed passing live (2x, plain tap_by_text/element.click()) - left
-    as-is rather than swapped to the coordinate-based tap added for
-    offline_06's own confirmed click() failure, to avoid introducing an
-    unverified code path into an already-working scenario."""
-    h.tap_by_text(driver, "(?i).*test\\.ccz.*", regex=True, timeout=15)
+    """Once the SAF picker is already open: picks test.ccz from Downloads
+    (see pick_file_from_saf_downloads for why this can't assume the
+    picker's landing view shows it)."""
+    pick_file_from_saf_downloads(driver, "test.ccz")
 
 
 def _pick_ccz_from_custom_folder_picker(driver):
@@ -156,12 +187,7 @@ def _pick_ccz_from_custom_folder_picker(driver):
     # the whole roots-drawer-to-Downloads navigation (a fresh query) a few
     # times if this specific error text appears, rather than giving up on
     # one failed content-provider query.
-    for attempt in range(3):
-        h.tap_by_text(driver, "Show roots", timeout=20)
-        h.tap_by_text(driver, "Downloads", timeout=20)
-        if not h.is_text_visible(driver, "Can.t load content at the moment", regex=True):
-            break
-        h.checkpoint(driver, f"downloads_content_provider_error_attempt_{attempt}")
+    _open_downloads_in_picker(driver)
     h.tap_by_exact_text_coords(driver, "test.ccz", timeout=20)
 
 
@@ -174,7 +200,7 @@ def run_offline_08_downloads_happy_path(driver, appium_client, app_code, local_c
         ("Install app by code", lambda: _install_app_by_code(driver, app_code)),
         ("Login (triggers forced Select CCZ)", lambda: _login(driver, os.environ["CC_TEST_USERNAME"], os.environ["CC_TEST_PASSWORD"])),
         ("Forced Select CCZ screen visible, open picker", lambda: _assert_forced_select_ccz_screen(driver)),
-        ("Select CCZ from Downloads (default picker view)", lambda: _pick_ccz_from_downloads_picker(driver)),
+        ("Select CCZ from Downloads", lambda: _pick_ccz_from_downloads_picker(driver)),
         ("Wait for auto-logout after install", lambda: h.wait_visible_id(driver, f"{APP_ID}:id/edit_username", timeout=60)),
     ]
     return _run_steps(steps)
@@ -204,7 +230,7 @@ def run_offline_reinstall_update_app_flow(driver, appium_client, app_code, local
         ("Install app by code", lambda: _install_app_by_code(driver, app_code)),
         ("Login (triggers forced Select CCZ)", lambda: _login(driver, os.environ["CC_TEST_USERNAME"], os.environ["CC_TEST_PASSWORD"])),
         ("Forced Select CCZ screen visible, open picker", lambda: _assert_forced_select_ccz_screen(driver)),
-        ("Select CCZ from Downloads (default picker view)", lambda: _pick_ccz_from_downloads_picker(driver)),
+        ("Select CCZ from Downloads", lambda: _pick_ccz_from_downloads_picker(driver)),
         ("Recovery (offline) 10: wait for auto-logout", lambda: h.wait_visible_id(driver, f"{APP_ID}:id/edit_username", timeout=60)),
         ("Recovery (offline) 11: re-login, negative check",
          lambda: _login(driver, os.environ["CC_TEST_USERNAME"], os.environ["CC_TEST_PASSWORD"])),
@@ -243,7 +269,7 @@ def run_reinstall_05_06_ccz_branch(driver, appium_client, app_code, local_ccz_pa
         # below.
         ("Tap the file-fetch icon (opens the SAF picker)",
          lambda: h.tap_by_id(driver, f"{APP_ID}:id/screen_multimedia_inflater_filefetch", timeout=15)),
-        ("Select CCZ from Downloads (default picker view)", lambda: _pick_ccz_from_downloads_picker(driver)),
+        ("Select CCZ from Downloads", lambda: _pick_ccz_from_downloads_picker(driver)),
         ("Tap INSTALL APP (now enabled with a file chosen)",
          lambda: h.tap_by_text(driver, "(?i).*install app.*", regex=True, timeout=15)),
         ("Wait for auto-logout after install", lambda: h.wait_visible_id(driver, f"{APP_ID}:id/edit_username", timeout=60)),
