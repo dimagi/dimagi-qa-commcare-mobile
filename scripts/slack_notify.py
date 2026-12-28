@@ -26,13 +26,22 @@ chart+summary linking to it). Since a GitHub Actions artifact URL already
 resolves for anyone with repo access with no separate post needed, this
 sidesteps the problem entirely instead of working around it.
 
-Usage: python scripts/slack_notify.py
+START MESSAGE: `--start` posts an "In progress" message when a run begins (the
+workflows' slack-start job) and hands its ts to the later call as
+SLACK_START_TS. The result then replaces that message's text, with the chart
+in it, and a short result reply (with failed-tests.txt) and the AI analysis go
+in its thread, since an edit alone notifies nobody - the same
+shape as the Connect suites (dimagi-qa-ccc). Without SLACK_START_TS the result
+is posted as its own message, as described above.
+
+Usage: python scripts/slack_notify.py [--start]
 """
 import json
 import os
 import pathlib
 import sys
 import tempfile
+import time
 
 import requests
 from dotenv import load_dotenv
@@ -54,7 +63,7 @@ def _slack_post(method, token, **kwargs):
     return data
 
 
-def upload_files(token, channel_id, file_paths, initial_comment=None):
+def upload_files(token, channel_id, file_paths, initial_comment=None, thread_ts=None):
     """Reserve+upload+finalize one or more files via Slack's v2 flow as a
     SINGLE message, shared into channel_id so their permalinks are actually
     accessible to the channel (an unshared upload is private to the bot).
@@ -69,7 +78,9 @@ def upload_files(token, channel_id, file_paths, initial_comment=None):
     see build_message()'s own header for why the failed-tests table moved
     out of initial_comment and into its own uploaded file instead of
     growing this function into a second separate call (which would have
-    reproduced the exact "two messages" bug this replaces)."""
+    reproduced the exact "two messages" bug this replaces).
+    channel_id=None uploads privately, for showing the file in a message block;
+    thread_ts posts the files as a reply."""
     entries = []
     for file_path in file_paths:
         file_path = pathlib.Path(file_path)
@@ -80,7 +91,11 @@ def upload_files(token, channel_id, file_paths, initial_comment=None):
         put_resp.raise_for_status()
         entries.append({"id": reserve["file_id"], "title": file_path.name})
 
-    complete_kwargs = {"files": json.dumps(entries), "channel_id": channel_id}
+    complete_kwargs = {"files": json.dumps(entries)}
+    if channel_id:
+        complete_kwargs["channel_id"] = channel_id
+    if thread_ts:
+        complete_kwargs["thread_ts"] = thread_ts
     if initial_comment:
         complete_kwargs["initial_comment"] = initial_comment
     complete = _slack_post("files.completeUploadExternal", token, data=complete_kwargs)
@@ -169,7 +184,6 @@ def find_parent_ts(token, channel_id, marker, attempts=4):
     Same approach as the sibling repos' Slack steps: look through the channel's recent history for a
     message from the last 5 minutes whose text carries the run marker (files.completeUploadExternal
     does not return the message ts). Needs the bot's history scope; returns None if unavailable."""
-    import time
     for attempt in range(attempts):
         time.sleep(2 + attempt * 2)  # Slack indexes the new message a moment after the upload completes
         try:
@@ -193,29 +207,148 @@ def _slack_get(method, token, **kwargs):
     return data
 
 
-def post_ai_analysis(token, channel_id):
+def post_ai_analysis(token, channel_id, thread_ts=None):
     """After the run's card is posted: reply in its thread with reports/ai_failure_report.md, if the
-    AI failure analyst produced one. Best effort - never raises."""
+    AI failure analyst produced one. thread_ts is the card's ts when known (it was the start
+    message); otherwise the card is looked up. Best effort - never raises."""
     try:
         import ai_failure_analyst
         if not ai_failure_analyst.REPORT_PATH.exists():
             return
         run_number = os.environ.get("GITHUB_RUN_NUMBER", "")
         marker = f"Run #{run_number}" if run_number else "Test Summary"
-        thread_ts = find_parent_ts(token, channel_id, marker)
+        thread_ts = thread_ts or find_parent_ts(token, channel_id, marker)
         ai_failure_analyst.post_to_slack(token, channel_id, thread_ts=thread_ts, run_label=marker)
     except Exception as exc:  # noqa: BLE001
         print(f"AI analysis Slack post skipped: {type(exc).__name__}: {exc}")
 
 
-def build_message(counts, failed_results, report_artifact_url, run_url, missing=(), expected=0):
+def _header_lines(icon, suffix=""):
+    """The lines every state of a run's message opens with: title, dev-build banner, who ran it.
+    Keep "Run #N" in the title: post_ai_analysis() can find the message by that marker."""
     workflow = os.environ.get("GITHUB_WORKFLOW", "Maestro BrowserStack QA")
     event = os.environ.get("GITHUB_EVENT_NAME", "manual")
     event_label = _EVENT_LABELS.get(event, event.replace("_", " ").capitalize() + " trigger")
+    trigger_icon = _EVENT_ICONS.get(event, ":zap:")
     run_number = os.environ.get("GITHUB_RUN_NUMBER", "?")
     tag = (os.environ.get("RUN_TAG") or "ALL").upper()
     ref = os.environ.get("GITHUB_REF_NAME", "?")
     actor = os.environ.get("GITHUB_ACTOR", "?")
+    return [
+        f"{icon} :bar_chart: *[{tag}] {workflow} — Run #{run_number}*{suffix}",
+        # The Sunday run (and any manual "Dev build (master)" run) tests commcare-android's
+        # master, not a release: say so up front so its failures aren't read as release
+        # regressions in the main channel (Akanksha, PR #18 review).
+        *([":construction: *DEV BUILD of commcare-android master* (upcoming version, not a release)"]
+          if os.environ.get("APK_SOURCE_EFFECTIVE") == "Dev build (master)" else []),
+        f"{trigger_icon} {event_label} · :bust_in_silhouette: *{actor}* · :seedling: *{ref}*",
+    ]
+
+
+def build_status_message(icon, status, run_url, start_epoch=None):
+    """A run's message while it has no results: in progress, cancelled, or none produced."""
+    lines = [*_header_lines(icon), status]
+    if start_epoch:
+        # Slack shows <!date^EPOCH^{format}|fallback> in each reader's own timezone.
+        lines.append(f":clock3: Started: <!date^{start_epoch}^{{date_short_pretty}} at {{time}}|started>")
+    if run_url:
+        lines.append(f"<{run_url}|:link: View run>")
+    return "\n".join(lines)
+
+
+def post_start(token, channel_id):
+    """Post the "In progress" message and give its ts to the workflow (GITHUB_OUTPUT)."""
+    text = build_status_message(":hourglass_flowing_sand:", ":construction: Status: *In progress*", _gh_run_url(),
+                                os.environ.get("START_EPOCH") or int(time.time()))
+    ts = _slack_post("chat.postMessage", token, data={
+        "channel": channel_id, "text": text, "unfurl_links": "false", "unfurl_media": "false"})["ts"]
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+            out.write(f"ts={ts}\n")
+    print(f"Posted the start message (ts={ts}).")
+
+
+def update_message(token, channel_id, ts, text, image_id=None, image_alt=""):
+    """Replace a message's text, showing an already-uploaded image under it if given."""
+    payload = {"channel": channel_id, "ts": ts, "text": text}
+    if image_id:
+        payload["blocks"] = json.dumps([
+            {"type": "section", "text": {"type": "mrkdwn", "text": text}},
+            {"type": "image", "slack_file": {"id": image_id}, "alt_text": image_alt},
+        ])
+    _slack_post("chat.update", token, data=payload)
+
+
+def build_result_reply(counts, failed_results, report_artifact_url, missing=(), expected=0):
+    """The short result posted in the run's thread: editing the start message notifies nobody."""
+    if missing:
+        icon, result = ":warning:", f"INCOMPLETE ({expected - len(missing)} of {expected} test groups reported)"
+    elif counts["failed"]:
+        icon, result = ":x:", "FAILED"
+    else:
+        icon, result = ":white_check_mark:", "PASSED"
+    lines = [f"{icon} Result: *{result}* - {counts['passed']} passed, {counts['failed']} failed, "
+             f"{counts['skipped']} skipped, {counts['rerun']} rerun"]
+    if failed_results:
+        lines.append(":red_circle: Failed tests: see failed-tests.txt")
+    if report_artifact_url:
+        lines.append(f"<{report_artifact_url}|:page_facing_up: Download HTML report>")
+    return "\n".join(lines)
+
+
+def post_reply(token, channel_id, ts, text):
+    _slack_post("chat.postMessage", token, data={
+        "channel": channel_id, "thread_ts": ts, "text": text, "unfurl_links": "false", "unfurl_media": "false"})
+
+
+def finish_start_message(token, channel_id, ts, message, chart_path, thread_files, reply):
+    """Turn the start message into the result card: chart in the message, and one reply in its
+    thread with the short result and thread_files.
+    Returns False if the message couldn't be updated at all (e.g. someone deleted it), so the
+    caller posts a new one. Once it is updated nothing here raises: the result is already out."""
+    updated = False
+    try:
+        image_id = upload_files(token, None, [chart_path])[0]["id"]
+        # Slack rejects a block whose image it hasn't finished processing: retry briefly.
+        for _ in range(5):
+            try:
+                update_message(token, channel_id, ts, message, image_id, "Pass rate chart for this run")
+                updated = True
+                break
+            except Exception as exc:  # noqa: BLE001
+                print(f"Chart not accepted in the message yet: {exc}")
+                time.sleep(3)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Could not upload the chart for the message: {exc}")
+    if not updated:
+        try:
+            update_message(token, channel_id, ts, message)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Could not update the start message, posting a new one: {exc}")
+            return False
+        thread_files = [*thread_files, chart_path]
+    if thread_files:
+        try:
+            upload_files(token, channel_id, thread_files, initial_comment=reply, thread_ts=ts)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            print(f"::warning::Could not add {', '.join(p.name for p in thread_files)} to the thread: {exc}")
+    try:
+        post_reply(token, channel_id, ts, reply)
+    except Exception as exc:  # noqa: BLE001
+        print(f"::warning::Could not post the result reply in the thread: {exc}")
+    return True
+
+
+def close_start_message(token, channel_id, ts, icon, status):
+    """A run that ends without results must not stay "In progress". No-op without a start message."""
+    if ts:
+        update_message(token, channel_id, ts, build_status_message(icon, status, _gh_run_url()))
+        post_reply(token, channel_id, ts, status)
+
+
+def build_message(counts, failed_results, report_artifact_url, run_url, missing=(), expected=0,
+                  failed_list_where="see attached failed-tests.txt"):
     status_icon = ":white_check_mark:" if counts["failed"] == 0 else ":x:"
     if missing:
         status_icon = ":warning:"  # never a green check on a run that is missing groups
@@ -228,10 +361,7 @@ def build_message(counts, failed_results, report_artifact_url, run_url, missing=
     # 30 Nov 2026). Same facts as the earlier one-sentence header ("... Run #N Test
     # Summary Charts triggered by X event" / "Triggered by A · on branch B · for apk
     # ver C · on android ver D · with total runtime E" / "Pass rate ... Rerun: N"),
-    # one short line per group. Keep "Run #N" in the title: post_ai_analysis() finds
-    # this message by that marker.
-    trigger_icon = _EVENT_ICONS.get(event, ":zap:")
-    who_line = [f"{trigger_icon} {event_label}", f":bust_in_silhouette: *{actor}*", f":seedling: *{ref}*"]
+    # one short line per group.
     build_line = []
     if apk_version:
         build_line.append(f":package: APK *{apk_version}*")
@@ -241,13 +371,7 @@ def build_message(counts, failed_results, report_artifact_url, run_url, missing=
         build_line.append(f":stopwatch: *{run_duration}*")
 
     lines = [
-        f"{status_icon} :bar_chart: *[{tag}] {workflow} — Run #{run_number}* (test summary chart)",
-        # The Sunday run (and any manual "Dev build (master)" run) tests commcare-android's
-        # master, not a release: say so up front so its failures aren't read as release
-        # regressions in the main channel (Akanksha, PR #18 review).
-        *([":construction: *DEV BUILD of commcare-android master* (upcoming version, not a release)"]
-          if os.environ.get("APK_SOURCE_EFFECTIVE") == "Dev build (master)" else []),
-        " · ".join(who_line),
+        *_header_lines(status_icon, " (test summary chart)"),
         *([" · ".join(build_line)] if build_line else []),
         *([f":warning: *INCOMPLETE RUN* - only {expected - len(missing)} of {expected} test groups "
            f"reported results (missing: {', '.join(missing)}). The numbers below cover only the groups "
@@ -275,7 +399,7 @@ def build_message(counts, failed_results, report_artifact_url, run_url, missing=
         # snippet preview, closer to what a fenced block was going for
         # anyway) - this line is just a short pointer to it.
         lines.append("")
-        lines.append(f":red_circle: *Failed Tests* ({len(failed_results)}) - see attached failed-tests.txt")
+        lines.append(f":red_circle: *Failed Tests* ({len(failed_results)}) - {failed_list_where}")
 
     links = []
     if report_artifact_url:
@@ -293,12 +417,17 @@ def main():
     load_dotenv(REPO_ROOT / ".env")
     token = os.environ["SLACK_BOT_TOKEN"]
     channel_id = os.environ["SLACK_CHANNEL_ID"]
+    if "--start" in sys.argv[1:]:
+        post_start(token, channel_id)
+        return
+    start_ts = os.environ.get("SLACK_START_TS", "")
 
     if os.environ.get("MATRIX_RESULT") == "cancelled":
         # The test groups were stopped (e.g. the run was cancelled to free BrowserStack slots).
         # Whatever little was merged (often just the HQ-only update-content-check) is not a result,
-        # and a "cancelled" card is just noise - post nothing.
-        print("Run was cancelled/aborted - not posting anything to Slack.")
+        # and a new "cancelled" card is just noise - only close the start message, if there is one.
+        print("Run was cancelled/aborted - not posting a result to Slack.")
+        close_start_message(token, channel_id, start_ts, ":no_entry_sign:", ":no_entry_sign: Status: *Cancelled*")
         return
 
     results_path = REPORTS_DIR / "latest_results.json"
@@ -313,11 +442,15 @@ def main():
         print(f"{results_path} doesn't exist - this run produced no results (likely "
               f"cancelled or crashed before merge_reports.py could run) - skipping "
               f"notification rather than posting stale history data.")
+        close_start_message(token, channel_id, start_ts, ":warning:",
+                            ":warning: Status: *No results* - the run ended without producing any, check it on GitHub")
         return
 
     history = report_generator.load_history()
     if not history:
         print("reports/history.json is empty - nothing to notify about.")
+        close_start_message(token, channel_id, start_ts, ":warning:",
+                            ":warning: Status: *No results* - the run ended without producing any, check it on GitHub")
         return
     counts = history[-1]
 
@@ -332,7 +465,7 @@ def main():
     missing, expected = missing_groups()
     if missing:
         print(f"INCOMPLETE: {len(missing)} of {expected} groups produced no results: {', '.join(missing)}")
-    message = build_message(counts, failed_results, report_artifact_url, _gh_run_url(), missing, expected)
+    message_args = (counts, failed_results, report_artifact_url, _gh_run_url(), missing, expected)
 
     with tempfile.TemporaryDirectory() as tmp:
         chart_path = pathlib.Path(tmp) / "slack-chart.png"
@@ -351,13 +484,20 @@ def main():
             failed_txt_path = pathlib.Path(tmp) / "failed-tests.txt"
             render_failed_tests_txt(failed_results, failed_txt_path)
             files_to_upload.append(failed_txt_path)
+        if start_ts and not finish_start_message(
+                token, channel_id, start_ts,
+                build_message(*message_args, failed_list_where="see failed-tests.txt in the thread"),
+                chart_path, files_to_upload,
+                build_result_reply(counts, failed_results, report_artifact_url, missing, expected)):
+            start_ts = ""
         files_to_upload.append(chart_path)
         # Both files finalized in ONE files.completeUploadExternal call (see
         # upload_files()'s own header) - this is what keeps it to a single
         # Slack message instead of one per file.
-        upload_files(token, channel_id, files_to_upload, initial_comment=message)
+        if not start_ts:
+            upload_files(token, channel_id, files_to_upload, initial_comment=build_message(*message_args))
 
-    post_ai_analysis(token, channel_id)
+    post_ai_analysis(token, channel_id, thread_ts=start_ts or None)
 
     print("Posted Slack notification.")
 
