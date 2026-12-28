@@ -1,0 +1,55 @@
+name: Pick the Slack channel
+description: >-
+  Which channel a run's Slack messages go to. Scheduled and post-deploy (deploy_success) runs, and
+  manual runs on main, go to the main channel; anything else goes to the branch test channel. A manual
+  run can override this with its slack_channel input. Shared by the start message and the result, in
+  both suites, so they always land in the same channel.
+inputs:
+  choice:
+    description: "The run's slack_channel input (auto / main channel / branch test channel)."
+    default: auto
+  main-channel:
+    description: "secrets.SLACK_CHANNEL_ID"
+  branch-channel:
+    description: "secrets.SLACK_CHANNEL_ID_BRANCH_TEST"
+outputs:
+  result:
+    description: "Channel id, or empty when nothing should be posted."
+    value: ${{ steps.pick.outputs.result }}
+runs:
+  using: composite
+  steps:
+    - id: pick
+      uses: actions/github-script@v7
+      env:
+        CC_EVENT: ${{ github.event_name }}
+        CC_REF: ${{ github.ref_name }}
+        CC_CHOICE: ${{ inputs.choice }}
+        MAIN_CHANNEL: ${{ inputs.main-channel }}
+        BRANCH_CHANNEL: ${{ inputs.branch-channel }}
+      with:
+        result-encoding: string
+        script: |
+          const {CC_EVENT, CC_REF, CC_CHOICE, MAIN_CHANNEL, BRANCH_CHANNEL} = process.env
+          const choice = CC_CHOICE || 'auto'
+          const ids = {main: MAIN_CHANNEL, branch: BRANCH_CHANNEL}
+          const names = {main: 'SLACK_CHANNEL_ID', branch: 'SLACK_CHANNEL_ID_BRANCH_TEST'}
+          let target
+          if (CC_EVENT === 'schedule' || CC_EVENT === 'repository_dispatch') {
+            target = 'main'  // nightly and post-deploy (deploy_success) runs
+          } else if (CC_EVENT === 'workflow_dispatch') {
+            if (choice === 'main channel') target = 'main'
+            else if (choice === 'branch test channel') target = 'branch'
+            else target = CC_REF === 'main' ? 'main' : 'branch'
+          } else {
+            target = 'branch'  // anything else (PR, push/merge) is branch-channel traffic
+          }
+          if (!ids[target]) {
+            // Never drop a report over a missing secret; never fall back INTO the main channel
+            // from a branch run.
+            const fallback = target === 'main' ? ['branch'].find(t => ids[t]) : undefined
+            core.warning(`${names[target]} is not set -- ` + (fallback ? `posting to ${names[fallback]} instead` : 'not posting to Slack'))
+            target = fallback
+          }
+          console.log(`event=${CC_EVENT} ref=${CC_REF} slack_channel=${choice} -> ${target || 'no'} channel`)
+          return target ? ids[target] : ''

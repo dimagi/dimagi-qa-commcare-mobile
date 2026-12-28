@@ -141,6 +141,44 @@ jobs:
           fi
           echo "matrix=$(echo "$MATRIX" | tr -d '\n')" >> "$GITHUB_OUTPUT"
 
+  # Posts "In progress" to Slack as soon as the run starts, like the Connect suites. merge-reports
+  # turns that same message into the result. A job of its own, so it can't delay or fail the tests;
+  # if it fails, the result is posted as a new message instead.
+  slack-start:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      ts: ${{ steps.start.outputs.ts }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Set slack channel
+        id: configure_slack
+        uses: ./.github/actions/slack-channel
+        with:
+          choice: ${{ github.event.inputs.slack_channel }}
+          main-channel: ${{ secrets.SLACK_CHANNEL_ID }}
+          branch-channel: ${{ secrets.SLACK_CHANNEL_ID_BRANCH_TEST }}
+
+      - name: Post Slack start message
+        id: start
+        if: ${{ steps.configure_slack.outputs.result != '' }}
+        continue-on-error: true
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL_ID: ${{ steps.configure_slack.outputs.result }}
+          RUN_TAG: ${{ github.event.inputs.tag }}
+          START_EPOCH: ${{ needs.prepare.outputs.start_epoch }}
+        run: python scripts/slack_notify.py --start
+
   maestro-tests:
     needs: prepare
     runs-on: ubuntu-latest
@@ -318,7 +356,7 @@ jobs:
           retention-days: 30
 
   merge-reports:
-    needs: [prepare, maestro-tests]
+    needs: [prepare, maestro-tests, slack-start]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -409,47 +447,15 @@ jobs:
       # Same Slack channel as the core suite; the post's header carries this
       # workflow's own name ("... (Non-Core)", via GITHUB_WORKFLOW in
       # slack_notify.py), so the two are easy to tell apart.
-      # Which Slack channel gets this run's report (and the AI analysis thread). Same scheme as
-      # dimagi-qa-sureadhere: scheduled runs and manual runs on main -> the main channel
-      # (SLACK_CHANNEL_ID); manual runs on any other branch -> the branch test channel
-      # (SLACK_CHANNEL_ID_BRANCH_TEST). A manual run can override this with the slack_channel input,
-      # e.g. to run on main without posting to the main channel.
+      # The channel rules are in .github/actions/slack-channel.
       - name: Set slack channel
         if: always()
         id: configure_slack
-        uses: actions/github-script@v7
-        env:
-          CC_EVENT: ${{ github.event_name }}
-          CC_REF: ${{ github.ref_name }}
-          CC_CHOICE: ${{ github.event.inputs.slack_channel }}
-          MAIN_CHANNEL: ${{ secrets.SLACK_CHANNEL_ID }}
-          BRANCH_CHANNEL: ${{ secrets.SLACK_CHANNEL_ID_BRANCH_TEST }}
+        uses: ./.github/actions/slack-channel
         with:
-          result-encoding: string
-          script: |
-            const {CC_EVENT, CC_REF, CC_CHOICE, MAIN_CHANNEL, BRANCH_CHANNEL} = process.env
-            const choice = CC_CHOICE || 'auto'
-            const ids = {main: MAIN_CHANNEL, branch: BRANCH_CHANNEL}
-            const names = {main: 'SLACK_CHANNEL_ID', branch: 'SLACK_CHANNEL_ID_BRANCH_TEST'}
-            let target
-            if (CC_EVENT === 'schedule') {
-              target = 'main'
-            } else if (CC_EVENT === 'workflow_dispatch') {
-              if (choice === 'main channel') target = 'main'
-              else if (choice === 'branch test channel') target = 'branch'
-              else target = CC_REF === 'main' ? 'main' : 'branch'
-            } else {
-              target = 'branch'  // anything else (PR, push/merge) is branch-channel traffic
-            }
-            if (!ids[target]) {
-              // Never drop a report over a missing secret; never fall back INTO the main channel
-              // from a branch run.
-              const fallback = target === 'main' ? ['branch'].find(t => ids[t]) : undefined
-              core.warning(`${names[target]} is not set -- ` + (fallback ? `posting to ${names[fallback]} instead` : 'not posting to Slack'))
-              target = fallback
-            }
-            console.log(`event=${CC_EVENT} ref=${CC_REF} slack_channel=${choice} -> ${target || 'no'} channel`)
-            return target ? ids[target] : ''
+          choice: ${{ github.event.inputs.slack_channel }}
+          main-channel: ${{ secrets.SLACK_CHANNEL_ID }}
+          branch-channel: ${{ secrets.SLACK_CHANNEL_ID_BRANCH_TEST }}
 
       - name: Post Slack notification
         if: ${{ always() && steps.configure_slack.outputs.result != '' }}
@@ -464,4 +470,6 @@ jobs:
           # card for a run whose groups were stopped or never reported.
           MATRIX_RESULT: ${{ needs.maestro-tests.result }}
           MATRIX_JSON: ${{ needs.prepare.outputs.matrix }}
+          # The start message to turn into the result; empty posts a new message.
+          SLACK_START_TS: ${{ needs.slack-start.outputs.ts }}
         run: python scripts/slack_notify.py
