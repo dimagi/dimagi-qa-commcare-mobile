@@ -37,7 +37,6 @@ imported directly from there rather than duplicated).
 """
 import sys
 import os
-import re
 import time
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -122,9 +121,13 @@ def pick_file_from_saf_downloads(driver, filename, direct_timeout=5):
     offline_reinstall_update, reinstall_05_06 and mm1/mm2 all timed out
     tapping it, while offline_06 (drawer -> Downloads) passed in the same
     run. Relying on Recent indexing the pushed file is not dependable, so
-    the drawer navigation is the fallback for every Downloads pick."""
-    escaped = re.escape(filename)
-    if h.tap_by_text(driver, f"(?i).*{escaped}.*", regex=True, timeout=direct_timeout, optional=True):
+    the drawer navigation is the fallback for every Downloads pick.
+
+    The direct tap matches the exact file name: a "contains" match also hits
+    the row's "Preview the file <name>" button. mm3 (run 51026050918) ended
+    up in Samsung My Files' zip preview: its picker, reopened after mm2,
+    opened with the zip already listed, so this direct tap ran."""
+    if h.tap_by_exact_text_coords(driver, filename, timeout=direct_timeout, optional=True):
         return
     h.checkpoint(driver, f"saf_picker_landing_view_without_{filename}")
     _open_downloads_in_picker(driver)
