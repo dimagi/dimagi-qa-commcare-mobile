@@ -92,6 +92,8 @@ class FakeSlack:
     def upload(self, token, channel_id, file_paths, initial_comment=None, thread_ts=None):
         self.calls.append(("upload", dict(channel=channel_id, names=[p.name for p in file_paths],
                                           comment=initial_comment, thread_ts=thread_ts)))
+        if "upload" in self.fail:
+            raise RuntimeError("upload failed")
         return [{"id": "F1"}]
 
     def of(self, method):
@@ -100,7 +102,7 @@ class FakeSlack:
 
 @pytest.fixture
 def run_main(card, monkeypatch, tmp_path):
-    def run(*argv, fail=(), results=True, **env):
+    def run(*argv, fail=(), results=True, counts=COUNTS, **env):
         slack = FakeSlack(fail)
         monkeypatch.setattr(slack_notify, "load_dotenv", lambda *a: None)
         monkeypatch.setattr(slack_notify, "_slack_post", slack.post)
@@ -108,7 +110,7 @@ def run_main(card, monkeypatch, tmp_path):
         monkeypatch.setattr(slack_notify, "post_ai_analysis",
                             lambda token, channel, thread_ts=None: slack.calls.append(("ai", thread_ts)))
         monkeypatch.setattr(slack_notify.time, "sleep", lambda s: None)
-        monkeypatch.setattr(slack_notify.report_generator, "load_history", lambda: [COUNTS])
+        monkeypatch.setattr(slack_notify.report_generator, "load_history", lambda: [counts])
         monkeypatch.setattr(slack_notify.report_generator, "render_chart_png", lambda *a: None)
         monkeypatch.setattr(sys, "argv", ["slack_notify.py", *argv])
         for name in ("SLACK_START_TS", "MATRIX_RESULT", "MATRIX_JSON", "START_EPOCH"):
@@ -118,7 +120,8 @@ def run_main(card, monkeypatch, tmp_path):
             monkeypatch.setenv(name, value)
         if results:
             (tmp_path / "latest_results.json").write_text(json.dumps(
-                [{"workflow": "login", "name": "login_01", "status": "failed"}]), encoding="utf-8")
+                [{"workflow": "login", "name": "login_01",
+                  "status": "failed" if counts["failed"] else "passed"}]), encoding="utf-8")
         slack_notify.main()
         return slack
     return run
@@ -141,7 +144,26 @@ def test_result_replaces_the_start_message_and_threads_the_rest(run_main):
     chart, thread = slack.of("upload")
     assert chart["channel"] is None  # private: must not post a message of its own
     assert (thread["names"], thread["thread_ts"]) == (["failed-tests.txt"], "9.9")
+    assert "Result: *FAILED* - 34 passed, 1 failed, 0 skipped, 1 rerun" in thread["comment"]
+    assert slack.of("chat.postMessage") == []  # one reply, not two
     assert slack.of("ai") == ["9.9"]
+
+
+def test_a_green_run_also_gets_a_result_reply(run_main):
+    slack = run_main(SLACK_START_TS="9.9", counts={**COUNTS, "failed": 0})
+    [reply] = slack.of("chat.postMessage")
+    assert reply["thread_ts"] == "9.9" and "Result: *PASSED*" in reply["text"]
+    assert "failed-tests.txt" not in reply["text"]
+
+
+def test_an_incomplete_run_is_not_called_passed(card):
+    reply = slack_notify.build_result_reply({**COUNTS, "failed": 0}, [], "", ["group-b"], 3)
+    assert "INCOMPLETE (2 of 3 test groups reported)" in reply and "PASSED" not in reply
+
+
+def test_the_result_reply_survives_a_failed_file_upload(run_main):
+    slack = run_main(SLACK_START_TS="9.9", fail=("upload",))
+    assert "Result: *FAILED*" in slack.of("chat.postMessage")[0]["text"]
 
 
 def test_chart_goes_in_the_thread_if_slack_rejects_it_in_the_message(run_main):
@@ -165,6 +187,7 @@ def test_result_is_a_new_message_without_a_usable_start_message(run_main, env, f
     ({"MATRIX_RESULT": "cancelled"}, True, "Cancelled"), ({}, False, "No results")])
 def test_a_run_without_results_does_not_stay_in_progress(run_main, env, results, status):
     slack = run_main(SLACK_START_TS="9.9", results=results, **env)
-    [(method, data)] = slack.calls
+    [(method, data), (reply_method, reply)] = slack.calls
+    assert reply_method == "chat.postMessage" and reply["thread_ts"] == "9.9" and status in reply["text"]
     assert method == "chat.update" and status in data["text"] and "In progress" not in data["text"]
     assert run_main(results=results, **env).calls == []  # no start message: post nothing, as before

@@ -195,8 +195,9 @@ main channel (`SLACK_CHANNEL_ID`); manual runs on any other branch post to the b
 channel. A missing branch secret never falls back into the main channel.
 
 **Start message.** Each run first posts an "In progress" message (the `slack-start` job, `slack_notify.py
---start`), as the Connect suites do. The result then replaces that same message, chart included, and
-`failed-tests.txt` and the AI analysis go in its thread. Slack doesn't notify anyone when a message is edited.
+--start`), as the Connect suites do. The result then replaces that same message, chart included. A
+short result reply (with `failed-tests.txt` when tests failed) and the AI analysis go in its thread, because
+Slack doesn't notify anyone when a message is edited.
 If the start message couldn't be posted or was deleted, the result is posted as a new message. A core run
 waiting behind another core run posts its start message once it actually starts.
 

@@ -29,7 +29,8 @@ sidesteps the problem entirely instead of working around it.
 START MESSAGE: `--start` posts an "In progress" message when a run begins (the
 workflows' slack-start job) and hands its ts to the later call as
 SLACK_START_TS. The result then replaces that message's text, with the chart
-in it, and failed-tests.txt and the AI analysis go in its thread - the same
+in it, and a short result reply (with failed-tests.txt) and the AI analysis go
+in its thread, since an edit alone notifies nobody - the same
 shape as the Connect suites (dimagi-qa-ccc). Without SLACK_START_TS the result
 is posted as its own message, as described above.
 
@@ -278,8 +279,31 @@ def update_message(token, channel_id, ts, text, image_id=None, image_alt=""):
     _slack_post("chat.update", token, data=payload)
 
 
-def finish_start_message(token, channel_id, ts, message, chart_path, thread_files):
-    """Turn the start message into the result card: chart in the message, thread_files as a reply.
+def build_result_reply(counts, failed_results, report_artifact_url, missing=(), expected=0):
+    """The short result posted in the run's thread: editing the start message notifies nobody."""
+    if missing:
+        icon, result = ":warning:", f"INCOMPLETE ({expected - len(missing)} of {expected} test groups reported)"
+    elif counts["failed"]:
+        icon, result = ":x:", "FAILED"
+    else:
+        icon, result = ":white_check_mark:", "PASSED"
+    lines = [f"{icon} Result: *{result}* - {counts['passed']} passed, {counts['failed']} failed, "
+             f"{counts['skipped']} skipped, {counts['rerun']} rerun"]
+    if failed_results:
+        lines.append(":red_circle: Failed tests: see failed-tests.txt")
+    if report_artifact_url:
+        lines.append(f"<{report_artifact_url}|:page_facing_up: Download HTML report>")
+    return "\n".join(lines)
+
+
+def post_reply(token, channel_id, ts, text):
+    _slack_post("chat.postMessage", token, data={
+        "channel": channel_id, "thread_ts": ts, "text": text, "unfurl_links": "false", "unfurl_media": "false"})
+
+
+def finish_start_message(token, channel_id, ts, message, chart_path, thread_files, reply):
+    """Turn the start message into the result card: chart in the message, and one reply in its
+    thread with the short result and thread_files.
     Returns False if the message couldn't be updated at all (e.g. someone deleted it), so the
     caller posts a new one. Once it is updated nothing here raises: the result is already out."""
     updated = False
@@ -305,9 +329,14 @@ def finish_start_message(token, channel_id, ts, message, chart_path, thread_file
         thread_files = [*thread_files, chart_path]
     if thread_files:
         try:
-            upload_files(token, channel_id, thread_files, thread_ts=ts)
+            upload_files(token, channel_id, thread_files, initial_comment=reply, thread_ts=ts)
+            return True
         except Exception as exc:  # noqa: BLE001
             print(f"::warning::Could not add {', '.join(p.name for p in thread_files)} to the thread: {exc}")
+    try:
+        post_reply(token, channel_id, ts, reply)
+    except Exception as exc:  # noqa: BLE001
+        print(f"::warning::Could not post the result reply in the thread: {exc}")
     return True
 
 
@@ -315,6 +344,7 @@ def close_start_message(token, channel_id, ts, icon, status):
     """A run that ends without results must not stay "In progress". No-op without a start message."""
     if ts:
         update_message(token, channel_id, ts, build_status_message(icon, status, _gh_run_url()))
+        post_reply(token, channel_id, ts, status)
 
 
 def build_message(counts, failed_results, report_artifact_url, run_url, missing=(), expected=0,
@@ -457,7 +487,8 @@ def main():
         if start_ts and not finish_start_message(
                 token, channel_id, start_ts,
                 build_message(*message_args, failed_list_where="see failed-tests.txt in the thread"),
-                chart_path, files_to_upload):
+                chart_path, files_to_upload,
+                build_result_reply(counts, failed_results, report_artifact_url, missing, expected)):
             start_ts = ""
         files_to_upload.append(chart_path)
         # Both files finalized in ONE files.completeUploadExternal call (see
